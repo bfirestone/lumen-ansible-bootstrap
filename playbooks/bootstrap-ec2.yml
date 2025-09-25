@@ -1,0 +1,154 @@
+---
+- name: Bootstrap EC2 Instance
+  hosts: all
+  become: yes
+  gather_facts: yes
+
+  vars:
+    # Common packages to install
+    base_packages:
+      - curl
+      - wget
+      - git
+      - htop
+      - vim
+      - unzip
+      - build-essential
+      - python3-pip
+      - software-properties-common
+      - apt-transport-https
+      - ca-certificates
+      - gnupg
+      - lsb-release
+    
+    # Users to create (example)
+    app_users:
+      - name: deployer
+        groups: sudo
+        shell: /bin/bash
+        create_home: yes
+    
+    # Directories to create
+    app_directories:
+      - /opt/app
+      - /var/log/app
+      - /etc/app
+
+  tasks:
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: Install base packages
+      apt:
+        name: "{{ base_packages }}"
+        state: present
+
+    - name: Create application directories
+      file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop: "{{ app_directories }}"
+
+    - name: Create application users
+      user:
+        name: "{{ item.name }}"
+        groups: "{{ item.groups }}"
+        shell: "{{ item.shell }}"
+        create_home: "{{ item.create_home }}"
+        state: present
+      loop: "{{ app_users }}"
+      when: app_users is defined
+
+    - name: Set timezone
+      timezone:
+        name: UTC
+
+    - name: Configure SSH (disable password authentication)
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^#?PasswordAuthentication'
+        line: 'PasswordAuthentication no'
+        state: present
+        backup: yes
+      notify: restart ssh
+
+    - name: Install Docker (optional - common for many setups)
+      block:
+        - name: Add Docker GPG key
+          apt_key:
+            url: https://download.docker.com/linux/ubuntu/gpg
+            state: present
+
+        - name: Add Docker repository
+          apt_repository:
+            repo: "deb [arch=amd64] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable"
+            state: present
+
+        - name: Install Docker
+          apt:
+            name:
+              - docker-ce
+              - docker-ce-cli
+              - containerd.io
+            state: present
+
+        - name: Add users to docker group
+          user:
+            name: "{{ item.name }}"
+            groups: docker
+            append: yes
+          loop: "{{ app_users }}"
+          when: app_users is defined
+
+        - name: Start and enable Docker
+          systemd:
+            name: docker
+            state: started
+            enabled: yes
+      when: install_docker | default(false) | bool
+
+    - name: Setup basic firewall (ufw)
+      block:
+        - name: Install ufw
+          apt:
+            name: ufw
+            state: present
+
+        - name: Configure ufw defaults
+          ufw:
+            direction: "{{ item.direction }}"
+            policy: "{{ item.policy }}"
+          loop:
+            - { direction: 'incoming', policy: 'deny' }
+            - { direction: 'outgoing', policy: 'allow' }
+
+        - name: Allow SSH
+          ufw:
+            rule: allow
+            port: '22'
+            proto: tcp
+
+        - name: Enable ufw
+          ufw:
+            state: enabled
+      when: setup_firewall | default(false) | bool
+
+    - name: Display system info
+      debug:
+        msg: |
+          Bootstrap completed for {{ inventory_hostname }}
+          OS: {{ ansible_distribution }} {{ ansible_distribution_version }}
+          Kernel: {{ ansible_kernel }}
+          Architecture: {{ ansible_architecture }}
+          Memory: {{ ansible_memtotal_mb }}MB
+
+  handlers:
+    - name: restart ssh
+      systemd:
+        name: sshd
+        state: restarted

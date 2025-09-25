@@ -1,0 +1,41 @@
+all:
+  children:
+    microk8s_nodes:
+      hosts:
+        # Replace with your actual EC2 instance details
+        # microk8s-master:
+        #   ansible_host: 3.x.x.x  # Your EC2 public IP
+        #   ansible_user: ubuntu
+        #   ansible_ssh_private_key_file: ~/.ssh/your-key.pem
+        #   microk8s_role: master   # Optional: designate as master node
+        # 
+        # microk8s-worker-1:
+        #   ansible_host: 3.x.x.x
+        #   ansible_user: ubuntu
+        #   ansible_ssh_private_key_file: ~/.ssh/your-key.pem
+        #   microk8s_role: worker   # Optional: designate as worker node
+        #
+        # microk8s-worker-2:
+        #   ansible_host: 3.x.x.x
+        #   ansible_user: ubuntu
+        #   ansible_ssh_private_key_file: ~/.ssh/your-key.pem
+        #   microk8s_role: worker
+      vars:
+        # Common variables for all MicroK8s nodes
+        enable_microk8s_addons: true
+        microk8s_addons:
+          - dns
+          - storage
+          - dashboard
+          - ingress
+        # You can add more MicroK8s-specific variables here
+        kubectl_config_setup: true
+    
+    # You can still keep these sections if needed for mixed environments
+    web_servers:
+      hosts:
+        # For any web servers you might add later
+      
+    db_servers:
+      hosts:
+        # For any database servers you might add later

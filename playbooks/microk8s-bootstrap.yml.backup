@@ -1,0 +1,233 @@
+---
+- name: Bootstrap MicroK8s EC2 Instances
+  hosts: microk8s_nodes
+  become: yes
+  gather_facts: yes
+
+  vars:
+    # Base packages needed for your setup
+    base_packages:
+      - zsh
+      - wget
+      - curl
+      - git
+      - vim
+      - htop
+      - unzip
+      - build-essential
+      - python3-pip
+      - jq  # Useful for JSON processing with kubectl
+    
+    # User to configure (adjust as needed)
+    setup_user: "{{ ansible_user | default('ubuntu') }}"
+    
+    # Default MicroK8s add-ons (can be overridden in inventory)
+    default_microk8s_addons:
+      - dns
+      - storage
+
+  tasks:
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: Install base packages
+      apt:
+        name: "{{ base_packages }}"
+        state: present
+
+    # Install snapd if not present
+    - name: Install snapd
+      apt:
+        name: snapd
+        state: present
+
+    - name: Ensure snapd service is started and enabled
+      systemd:
+        name: snapd
+        state: started
+        enabled: yes
+
+    # Install snap packages for Kubernetes tools
+    - name: Install MicroK8s via snap
+      snap:
+        name: microk8s
+        classic: yes
+
+    - name: Install Helm via snap
+      snap:
+        name: helm
+        classic: yes
+
+    - name: Install kubectl via snap
+      snap:
+        name: kubectl
+        classic: yes
+
+    # Wait for MicroK8s to initialize and create the group
+    - name: Wait for MicroK8s to initialize and create group
+      shell: |
+        while ! getent group microk8s > /dev/null; do
+          echo "Waiting for microk8s group to be created..."
+          sleep 2
+        done
+        echo "MicroK8s group found!"
+      timeout: 60
+
+    # Add user to microk8s group (after group exists)
+    - name: Add user to microk8s group
+      user:
+        name: "{{ setup_user }}"
+        groups: microk8s
+        append: yes
+
+    # Wait for MicroK8s to be ready
+    - name: Wait for MicroK8s to be ready
+      shell: microk8s status --wait-ready --timeout 300
+      become_user: "{{ setup_user }}"
+      timeout: 300
+
+    # Enable MicroK8s add-ons
+    - name: Enable MicroK8s add-ons
+      shell: "microk8s enable {{ item }}"
+      become_user: "{{ setup_user }}"
+      loop: "{{ microk8s_addons | default(default_microk8s_addons) }}"
+      when: enable_microk8s_addons | default(false) | bool
+
+    # Setup kubectl config for easier access
+    - name: Create kubectl config directory
+      file:
+        path: "/home/{{ setup_user }}/.kube"
+        state: directory
+        owner: "{{ setup_user }}"
+        group: "{{ setup_user }}"
+        mode: '0755'
+
+    - name: Generate kubectl config
+      shell: microk8s config > /home/{{ setup_user }}/.kube/config
+      become_user: "{{ setup_user }}"
+      when: kubectl_config_setup | default(false) | bool
+
+    - name: Set kubectl config permissions
+      file:
+        path: "/home/{{ setup_user }}/.kube/config"
+        owner: "{{ setup_user }}"
+        group: "{{ setup_user }}"
+        mode: '0600'
+      when: kubectl_config_setup | default(false) | bool
+
+    # Setup zsh and Oh My Zsh for the user
+    - name: Change default shell to zsh for user
+      user:
+        name: "{{ setup_user }}"
+        shell: /usr/bin/zsh
+      become: yes
+
+    - name: Check if Oh My Zsh is already installed
+      stat:
+        path: "/home/{{ setup_user }}/.oh-my-zsh"
+      register: ohmyzsh_installed
+      become: no
+
+    - name: Install Oh My Zsh
+      shell: sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)" "" --unattended
+      become: no
+      become_user: "{{ setup_user }}"
+      when: not ohmyzsh_installed.stat.exists
+
+    - name: Set Oh My Zsh Theme
+      shell: omz theme set maran
+      become: no
+      become_user: "{{ setup_user }}"
+      when: not ohmyzsh_installed.stat.exists        
+
+    - name: Set proper ownership of Oh My Zsh directory
+      file:
+        path: "/home/{{ setup_user }}/.oh-my-zsh"
+        owner: "{{ setup_user }}"
+        group: "{{ setup_user }}"
+        recurse: yes
+      when: not ohmyzsh_installed.stat.exists
+
+    # Create useful aliases in .zshrc
+    - name: Add MicroK8s aliases to .zshrc
+      lineinfile:
+        path: "/home/{{ setup_user }}/.zshrc"
+        line: "{{ item }}"
+        create: yes
+      become_user: "{{ setup_user }}"
+      loop:
+        - "# MicroK8s aliases"
+        - "alias k='kubectl'"
+        - "alias mk='microk8s'"
+        - "alias mkctl='microk8s kubectl'"
+        - "alias mkstatus='microk8s status'"
+        - "alias mkconfig='microk8s config'"
+        - "alias mklogs='microk8s kubectl logs'"
+        - "# Kubernetes shortcuts"
+        - "alias kgp='kubectl get pods'"
+        - "alias kgs='kubectl get services'"
+        - "alias kgd='kubectl get deployments'"
+        - "alias kgn='kubectl get nodes'"
+
+    # Add useful environment variables
+    - name: Add Kubernetes environment variables to .zshrc
+      lineinfile:
+        path: "/home/{{ setup_user }}/.zshrc"
+        line: "{{ item }}"
+        create: yes
+      become_user: "{{ setup_user }}"
+      loop:
+        - "# Kubernetes environment"
+        - "export KUBECONFIG=/home/{{ setup_user }}/.kube/config"
+
+    # Create a useful MicroK8s info script
+    - name: Create MicroK8s info script
+      copy:
+        content: |
+          #!/bin/bash
+          echo "=== MicroK8s Status ==="
+          microk8s status
+          echo ""
+          echo "=== Cluster Info ==="
+          microk8s kubectl cluster-info
+          echo ""
+          echo "=== Nodes ==="
+          microk8s kubectl get nodes -o wide
+          echo ""
+          echo "=== Pods (all namespaces) ==="
+          microk8s kubectl get pods --all-namespaces
+          echo ""
+          echo "=== Services ==="
+          microk8s kubectl get services --all-namespaces
+        dest: "/home/{{ setup_user }}/microk8s-info.sh"
+        mode: '0755'
+        owner: "{{ setup_user }}"
+        group: "{{ setup_user }}"
+
+    - name: Display setup completion info
+      debug:
+        msg: |
+          MicroK8s Bootstrap completed for {{ inventory_hostname }}!
+          
+          Installed:
+          - Zsh with Oh My Zsh
+          - MicroK8s (Kubernetes) with add-ons: {{ microk8s_addons | default(default_microk8s_addons) | join(', ') }}
+          - Helm
+          - kubectl (with config setup)
+          
+          Useful commands:
+          - microk8s status          # Check MicroK8s status
+          - kubectl get nodes        # Check cluster nodes  
+          - ./microk8s-info.sh      # Comprehensive cluster info
+          
+          Node role: {{ microk8s_role | default('single-node') }}
+          OS: {{ ansible_distribution }} {{ ansible_distribution_version }}
+          Memory: {{ ansible_memtotal_mb }}MB
+
+  handlers:
+    - name: restart snapd
+      systemd:
+        name: snapd
+        state: restarted

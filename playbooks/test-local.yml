@@ -1,0 +1,44 @@
+---
+- name: Test Bootstrap Locally
+  hosts: localhost
+  become: yes
+  gather_facts: yes
+
+  vars:
+    test_packages:
+      - htop
+      - curl
+      - git
+
+  tasks:
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: Install test packages
+      apt:
+        name: "{{ test_packages }}"
+        state: present
+
+    - name: Create test directory
+      file:
+        path: /tmp/ansible-test
+        state: directory
+        mode: '0755'
+
+    - name: Create test file
+      copy:
+        content: |
+          Ansible bootstrap test completed successfully!
+          Timestamp: {{ ansible_date_time.iso8601 }}
+          Host: {{ inventory_hostname }}
+        dest: /tmp/ansible-test/bootstrap-test.txt
+        mode: '0644'
+
+    - name: Display test results
+      debug:
+        msg: |
+          Test completed successfully!
+          OS: {{ ansible_distribution }} {{ ansible_distribution_version }}
+          Test file created at: /tmp/ansible-test/bootstrap-test.txt
